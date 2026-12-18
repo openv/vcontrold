@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <sys/time.h>
 #include <sys/ioctl.h>
+#include <poll.h>
 
 #include "io.h"
 #include "socket.h"
@@ -222,6 +223,110 @@ static char *dump( char *dest, char *title, char *buf, int len)
     }
 
     return dest;
+}
+
+
+// Deadline for an explicitly time-limited KW data response (not WAIT/SYNC).
+static long long recv_monotonic_ns(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return -1;
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+int receive_nb_deadline(int fd, char *r_buf, int r_len,
+                        unsigned long *etime, unsigned short timeout_ms)
+{
+    int i = 0, rc = -1;
+    char string[1024];
+    struct pollfd pfd = { .fd = fd, .events = POLLIN };
+    long long start, now, last, deadline, remaining;
+    int flags;
+
+    if (!timeout_ms)
+        return receive_nb(fd, r_buf, r_len, etime);
+
+    *etime = 0;
+    if (!r_buf || r_len < 1 || r_len > 256)
+        return -1;
+    flags = fcntl(fd, F_GETFL);
+    if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1) {
+        logIT(LOG_ERR, "<RECV: cannot set nonblocking mode: %m");
+        return -1;
+    }
+
+    start = recv_monotonic_ns();
+    if (start < 0)
+        goto done;
+    last = start;
+    deadline = start + (long long)timeout_ms * 1000000LL;
+
+    for (;;) {
+        int ready;
+        ssize_t len;
+        now = recv_monotonic_ns();
+        if (now < 0)
+            break;
+        *etime = (unsigned long)((now - start) / 1000000LL);
+        remaining = deadline - now;
+        if (remaining <= 0) {
+            rc = IO_RECV_DEADLINE;
+            break;
+        }
+        if (i == r_len) {
+            rc = i;
+            break;
+        }
+
+        // Remaining time, rounded up to poll's millisecond resolution.
+        ready = poll(&pfd, 1, (int)((remaining + 999999LL) / 1000000LL));
+        if (ready == 0)
+            continue;
+        if (ready < 0) {
+            if (errno == EINTR)
+                continue;
+            logIT(LOG_ERR, "<RECV: poll error: %m");
+            break;
+        }
+        if (!(pfd.revents & POLLIN)) {
+            logIT(LOG_ERR, "<RECV: poll device error 0x%X", pfd.revents);
+            break;
+        }
+
+        len = read(fd, r_buf + i, r_len - i);
+        if (len < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            logIT(LOG_ERR, "<RECV: read error: %m");
+            break;
+        }
+        if (len == 0) {
+            logIT(LOG_ERR, "<RECV: read eof");
+            break;
+        }
+        now = recv_monotonic_ns();
+        if (now < 0)
+            break;
+        logIT(LOG_INFO, "<RECV: len=%zd %02X (%0.1f ms)", len,
+              (unsigned char)r_buf[i], (now - last) / 1000000.0);
+        last = now;
+        i += len;
+    }
+
+done:
+    if (rc == IO_RECV_DEADLINE) {
+        logIT(LOG_INFO, "<RECV: deadline reached, discarded %d of %d bytes", i, r_len);
+    } else if (rc > 0) {
+        logIT(LOG_INFO, "%s", dump(string, "<RECV: received", r_buf, i));
+    } else {
+        logIT(LOG_INFO, "<RECV: read failed, discarded %d of %d bytes", i, r_len);
+    }
+    if (fcntl(fd, F_SETFL, flags) == -1) {
+        logIT(LOG_ERR, "<RECV: cannot restore device flags: %m");
+        return -1;
+    }
+    return rc;
 }
 
 int receive_nb(int fd, char *r_buf, int r_len, unsigned long *etime)
