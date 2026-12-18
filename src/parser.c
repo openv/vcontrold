@@ -132,6 +132,7 @@ int execByteCode(compilePtr cmpPtr, int fd, char *recvBuf, short recvLen,
     unsigned long etime;
     char out_buff[1024];
     int out_len;
+    int kw_read = 0;
 
     memset(simIn, 0, sizeof(simIn));
     memset(simOut, 0, sizeof(simOut));
@@ -177,6 +178,7 @@ int execByteCode(compilePtr cmpPtr, int fd, char *recvBuf, short recvLen,
 
     do {
         cPtr = cmpPtr; // We need the starting point for the next round
+        kw_read = 0;
         while (cmpPtr) {
             switch (cmpPtr->token) {
             case WAIT:
@@ -209,6 +211,10 @@ int execByteCode(compilePtr cmpPtr, int fd, char *recvBuf, short recvLen,
                     cmpPtr = cmpPtr->next;
                 }
 
+                // Only a KW GETADDR (01 F7 addr-hi addr-lo len), never a write.
+                kw_read = out_len == 5 &&
+                    (unsigned char)out_buff[0] == 0x01 &&
+                    (unsigned char)out_buff[1] == 0xF7;
                 if (! framer_send(fd, out_buff, out_len)) {
                     logIT1(LOG_ERR, "Error in send, terminating");
                     return -1;
@@ -235,7 +241,18 @@ int execByteCode(compilePtr cmpPtr, int fd, char *recvBuf, short recvLen,
                 }
                 etime = 0;
                 memset(recvBuf, 0, recvLen);
-                if (framer_receive(fd, recvBuf, cmpPtr->len, &etime) <= 0) {
+                int recv_result = framer_receive(fd, recvBuf, cmpPtr->len, &etime,
+                                                  kw_read ? recvTimeout : 0);
+                if (recv_result == FRAMER_RECV_DEADLINE) {
+                    logIT(LOG_NOTICE, "Recv Deadline: %lu ms (Limit: %u ms, Retry: %d)",
+                          etime, (unsigned int)recvTimeout, retry - 1);
+                    if (retry <= 1) {
+                        logIT1(LOG_ERR, "Recv timeout, terminating");
+                        return -1;
+                    }
+                    goto RETRY;
+                }
+                if (recv_result <= 0) {
                     logIT1(LOG_ERR, "Error in recv, terminating");
                     return -1;
                 }

@@ -8,6 +8,9 @@
 int my_send(int fd, char *s_buf, int len);
 int receive(int fd, char *r_buf, int r_len, unsigned long *etime);
 int receive_nb(int fd, char *r_buf, int r_len, unsigned long *etime);
+#define IO_RECV_DEADLINE (-2)
+int receive_nb_deadline(int fd, char *r_buf, int r_len,
+                        unsigned long *etime, unsigned short timeout_ms);
 int waitfor(int fd, char *w_buf, int w_len);
 int opentty(char *device);
 int openDevice(char *device);

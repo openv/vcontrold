@@ -324,7 +324,7 @@ int framer_send(int fd, char *s_buf, int len)
  * If any other protocol gets an answer beginning 0x41, then this will return erroneous
  * KW may have values returned starting 0x41
  */
-int framer_receive(int fd, char *r_buf, int r_len, unsigned long *petime)
+int framer_receive(int fd, char *r_buf, int r_len, unsigned long *petime, unsigned short recvTimeout)
 {
     int rlen;
     int total;
@@ -348,7 +348,13 @@ int framer_receive(int fd, char *r_buf, int r_len, unsigned long *petime)
     }
 
     *petime = 0;
-    rtmp = receive_nb(fd, l_buf, r_len, petime);
+    rtmp = (recvTimeout && framer_pid == 0)
+        ? receive_nb_deadline(fd, l_buf, r_len, petime, recvTimeout)
+        : receive_nb(fd, l_buf, r_len, petime);
+    if (rtmp == IO_RECV_DEADLINE) {
+        framer_reset_actaddr();
+        return FRAMER_RECV_DEADLINE;
+    }
     if (rtmp < 0) {
         framer_reset_actaddr();
         logIT(LOG_ERR, ">FRAMER: read failure");

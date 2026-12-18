@@ -24,7 +24,8 @@
 
 int framer_send(int fd, char *s_buf, int len);
 int framer_waitfor(int fd, char *w_buf, int w_len);
-int framer_receive(int fd, char *r_buf, int r_len, unsigned long *petime);
+#define FRAMER_RECV_DEADLINE (-2)
+int framer_receive(int fd, char *r_buf, int r_len, unsigned long *petime, unsigned short recvTimeout);
 int framer_openDevice(char *device, char pid);
 void framer_closeDevice(int fd);
 
